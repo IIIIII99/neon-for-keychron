@@ -122,7 +122,7 @@ fn fill_wide_buf(dst: &mut [u16], text: &str) {
 fn make_tooltip(st: &AppState) -> String {
     match st.percent {
         Some(p) => {
-            let mut s = format!("Neon Keychron · {}%", p);
+            let mut s = format!("Neon for Keychron · {}%", p);
             if st.charging {
                 s.push_str(" (Charging)");
             }
@@ -132,7 +132,7 @@ fn make_tooltip(st: &AppState) -> String {
             s.push_str(&format!(" · {}", st.transport.label()));
             s
         }
-        None => "Neon Keychron · waiting for reading".to_string(),
+        None => "Neon for Keychron · waiting for reading".to_string(),
     }
 }
 
@@ -273,7 +273,7 @@ fn apply_battery_update(
                 };
                 balloons.push(BalloonPayload {
                     owner_hwnd: st.owner_hwnd,
-                    title: "Neon Keychron".to_string(),
+                    title: "Neon for Keychron".to_string(),
                     body,
                     warning: false,
                 });
@@ -288,7 +288,7 @@ fn apply_battery_update(
             st.low_notified = true;
             balloons.push(BalloonPayload {
                 owner_hwnd: st.owner_hwnd,
-                title: "Neon Keychron — Critical Battery".to_string(),
+                title: "Neon for Keychron — Critical Battery".to_string(),
                 body: format!("Keychron K8 Pro is at {}%. Connect USB-C.", percent),
                 warning: true,
             });
@@ -296,7 +296,7 @@ fn apply_battery_update(
             st.low_notified = true;
             balloons.push(BalloonPayload {
                 owner_hwnd: st.owner_hwnd,
-                title: "Neon Keychron — Low Battery".to_string(),
+                title: "Neon for Keychron — Low Battery".to_string(),
                 body: format!("Keychron K8 Pro battery is at {}%.", percent),
                 warning: true,
             });
@@ -614,7 +614,7 @@ unsafe extern "system" fn owner_wndproc(
 
 fn main() {
     unsafe {
-        let _mutex = CreateMutexW(None, true, w!("Local\\neon-keychron"));
+        let _mutex = CreateMutexW(None, true, w!("Local\\neon-for-keychron"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -624,7 +624,7 @@ fn main() {
             Err(_) => return,
         };
 
-        let class_name = w!("NeonKeychronOwner");
+        let class_name = w!("NeonForKeychronOwner");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(owner_wndproc),
             hInstance: hinst.into(),
@@ -636,7 +636,7 @@ fn main() {
         let Ok(owner_hwnd) = CreateWindowExW(
             Default::default(),
             class_name,
-            w!("Neon Keychron"),
+            w!("Neon for Keychron"),
             Default::default(),
             0,
             0,

@@ -1,15 +1,22 @@
-# Neon Keychron
+# Neon for Keychron
+
+> [!WARNING]
+> **UNOFFICIAL OPEN-SOURCE PROJECT — NOT A KEYCHRON PRODUCT.**
+> **Neon for Keychron is an independent, community-developed open-source project. It is NOT made by, affiliated with, endorsed by, sponsored by, or supported by Keychron. "Keychron" and "K8 Pro" are trademarks of their respective owners and are used strictly to identify compatible hardware.**
+>
+> **OPEN-SOURCE "AS IS" — NO LIABILITY FOR BRICKED HARDWARE.**
+> **This software, its scripts, and the optional QMK firmware source patch are released as open source (MIT / GPL-2.0-or-later) with NO WARRANTY of any kind. Flashing custom firmware carries inherent risk. Neither the author nor any contributors take any responsibility or liability for bricked keyboards, hardware damage, voided warranties, or data loss. You audit, build, install, and flash everything strictly at your own risk.**
 
 [![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32-dea584?style=flat-square)](#)
-[![Binary Size](https://img.shields.io/badge/binary-~260%20KB-27272a?style=flat-square)](#)
+[![Binary Size](https://img.shields.io/badge/binary-~265%20KB-27272a?style=flat-square)](#)
 [![Idle CPU](https://img.shields.io/badge/idle%20CPU-0.0%25-10b981?style=flat-square)](#)
 [![License: MIT / GPLv2](https://img.shields.io/badge/license-MIT%20%2F%20GPLv2-3f3f46?style=flat-square)](LICENSE)
 
-A lightweight, native Windows tray app (**pure Rust + Win32**, Matte Dark UI, `~260 KB` binary, `~11.5 MB` RAM, `0.0%` idle CPU) for **real-time battery telemetry** and **wireless RGB control** on the **Keychron K8 Pro ANSI RGB** over **Bluetooth** and **USB** — powered by an open-source bidirectional **NK-BT-LINK** QMK protocol.
+An unofficial, lightweight, open-source native Windows tray utility (**pure Rust + Win32**, Matte Dark UI, `~265 KB` binary, `~11 MB` RAM, `0.0%` idle CPU) for **real-time battery telemetry** and **wireless RGB control** on the **Keychron K8 Pro ANSI RGB** over **Bluetooth** and **USB** — powered by an open-source bidirectional **NK-BT-LINK** QMK protocol.
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="Neon Keychron Demo — Matte Dark Tray Popup, Wireless RGB & Battery Telemetry" width="760" />
+  <img src="docs/assets/demo.gif" alt="Neon for Keychron Demo — Matte Dark Tray Popup, Wireless RGB & Battery Telemetry" width="760" />
 </p>
 
 ---
@@ -18,7 +25,7 @@ A lightweight, native Windows tray app (**pure Rust + Win32**, Matte Dark UI, `~
 
 Windows does not display Bluetooth battery levels for the Keychron K8 Pro (its Classic Bluetooth **CKBT51** module exposes neither BLE GATT Battery Service `0x180F` nor BT Raw HID).
 
-**Neon Keychron** solves this with zero polling and without breaking VIA:
+**Neon for Keychron** solves this with zero polling and without breaking VIA:
 
 - **Live tray battery badge** — crisp 32×32 pixel-art percentage icon with semantic colors (white / amber `<25%` / red `<15%` / emerald when charging).
 - **Matte Dark popup** — battery `%`, cell voltage (`mV`), connection badge (`BT` / `USB`), and wireless buttons (`RGB ON/OFF`, brightness `-`/`+`, effect mode `M#`, and `↻` instant BT sync).
@@ -31,23 +38,23 @@ Windows does not display Bluetooth battery levels for the Keychron K8 Pro (its C
 ## How NK-BT-LINK Works
 
 ```text
-Keychron K8 Pro (STM32L432 + CKBT51)                 Windows (neon-keychron.exe)
-────────────────────────────────────                 ───────────────────────────
+Keychron K8 Pro (STM32L432 + CKBT51)             Windows (neon-for-keychron.exe)
+────────────────────────────────────             ───────────────────────────────
   Uplink (BT / USB Consumer Control 0x000C:0x0001)
-  ───────────────────────────────────────────────►   WM_INPUT (RIDEV_INPUTSINK)
-    0x0300  Battery % + Charging bit                   Updates tray icon & popup
-    0x0400  Voltage (mV)                               Saves state.json cache
-    0x0500  RGB ON/OFF + Brightness                    Optional low-battery toast
+  ───────────────────────────────────────────►   WM_INPUT (RIDEV_INPUTSINK)
+    0x0300  Battery % + Charging bit               Updates tray icon & popup
+    0x0400  Voltage (mV)                           Saves state.json cache
+    0x0500  RGB ON/OFF + Brightness                Optional low-battery toast
     0x0600  RGB Effect Mode / 0x0700 Hue
 
   Downlink (BT Keyboard PDO Col01, no admin)
-  ◄───────────────────────────────────────────────   IOCTL_KEYBOARD_SET_INDICATORS
-    16-bit frame [0xA | cmd | param | XOR CRC]         CLK=ScrollLock, DATA=Kana
-    Decoded in QMK led_update_user(led_t)              Preserves NumLock/CapsLock
-    Commands: PING, RGB toggle, brightness, mode       Never toggles Windows VK_*
+  ◄───────────────────────────────────────────   IOCTL_KEYBOARD_SET_INDICATORS
+    16-bit frame [0xA | cmd | param | XOR CRC]     CLK=ScrollLock, DATA=Kana
+    Decoded in QMK led_update_user(led_t)          Preserves NumLock/CapsLock
+    Commands: PING, RGB toggle, brightness, mode   Never toggles Windows VK_*
 
   USB On-Demand (Raw HID 0xFF60:0x0061)
-  ◄──────────────────────────────────────────────►   Command 0xAC (500 ms timeout)
+  ◄──────────────────────────────────────────►   Command 0xAC (500 ms timeout)
 ```
 
 ---
@@ -63,7 +70,7 @@ Instead of downloading an unknown `.exe` or blindly running install scripts from
 
 1. **Read-Only Security Audit:** Your agent reads the entire codebase (~2,200 lines of pure Rust across 6 modules in `src/`, the PowerShell scripts in `tools/`, and the QMK patch in `firmware/qmk-patch/`) and checks every security invariant (zero networking, zero keylogging, strict `VID_3434/PID_0280` filtering, no admin/UAC elevation).
 2. **Human Approval Gate:** The agent presents a PASS/FAIL audit report to you and **waits for your explicit approval** before running any build or install step.
-3. **Hardware Pre-Flight & Local Build:** After you approve, the agent checks that your Keychron K8 Pro (`VID_3434 / PID_0280`) is detected, compiles `neon-keychron.exe` locally from the exact source code it just audited, and installs it into `%LOCALAPPDATA%\Programs\NeonKeychron\`.
+3. **Hardware Pre-Flight & Local Build:** After you approve, the agent checks that your Keychron K8 Pro (`VID_3434 / PID_0280`) is detected, compiles `neon-for-keychron.exe` locally from the exact source code it just audited, and installs it into `%LOCALAPPDATA%\Programs\NeonForKeychron\`.
 4. **Safe Firmware Workflow (Optional & Backup-First):** If you also want the custom QMK firmware, the agent clones Keychron's official open-source QMK repo, applies our patch from `firmware/qmk-patch/`, compiles the firmware locally, **dumps a verified 256 KB backup of your stock flash first**, and only flashes after your explicit confirmation.
 
 #### How to run Agentic Install
@@ -80,12 +87,12 @@ Full machine-readable & human-auditable runbook: [`AGENT_INSTALL.md`](AGENT_INST
 Requires [Rust (`cargo`)](https://rustup.rs/) with the Windows MSVC toolchain:
 
 ```powershell
-git clone https://github.com/IIIIII99/neon-keychron.git
-cd neon-keychron
+git clone https://github.com/IIIIII99/neon-for-keychron.git
+cd neon-for-keychron
 .\tools\install.ps1
 ```
 
-This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonKeychron\neon-keychron.exe`, and launches the tray app.
+This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonForKeychron\neon-for-keychron.exe`, and launches the tray app.
 
 ---
 
@@ -100,8 +107,8 @@ This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonKeyc
    git clone --branch wireless_playground --depth 1 https://github.com/Keychron/qmk_firmware.git
    cd qmk_firmware
    git submodule update --init --recursive
-   git apply /path/to/neon-keychron/firmware/qmk-patch/k8_pro_usb_battery.patch
-   cp -r /path/to/neon-keychron/firmware/qmk-patch/keymaps/neon_lab keyboards/keychron/k8_pro/ansi/rgb/keymaps/
+   git apply /path/to/neon-for-keychron/firmware/qmk-patch/k8_pro_usb_battery.patch
+   cp -r /path/to/neon-for-keychron/firmware/qmk-patch/keymaps/neon_lab keyboards/keychron/k8_pro/ansi/rgb/keymaps/
    make keychron/k8_pro/ansi/rgb:neon_lab -j4
    ```
 2. **Enter STM32 DFU mode (`0483:df11`):** switch the keyboard toggle to **Cable**, unplug USB-C, hold **`Esc`**, and plug USB-C back in.
@@ -126,13 +133,13 @@ This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonKeyc
 - **Left-click tray icon:** toggle the Matte Dark status & wireless RGB popup.
 - **Right-click tray icon:**
   - `Refresh (BT / USB)` — query USB `0xAC` or send wireless BT `PING`.
-  - `Reload settings` — reload `%APPDATA%\neon-keychron\settings.json`.
-  - `Start with Windows` — toggle `HKCU\...\Run\NeonKeychron`.
+  - `Reload settings` — reload `%APPDATA%\neon-for-keychron\settings.json`.
+  - `Start with Windows` — toggle `HKCU\...\Run\NeonForKeychron`.
   - `Settings (settings.json)` — open configuration file.
   - `Exit` — close the app cleanly.
 - **Keyboard shortcut:** press `Fn + B` on the K8 Pro to immediately push battery + RGB telemetry over Bluetooth.
 
-### Configuration (`%APPDATA%\neon-keychron\settings.json`)
+### Configuration (`%APPDATA%\neon-for-keychron\settings.json`)
 
 ```json
 {
@@ -166,8 +173,8 @@ This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonKeyc
 
 ---
 
-## Disclaimer
+## Legal Notice & Disclaimer
 
-This software, scripts, and QMK source patch are provided **"AS IS"**, without warranty of any kind, express or implied. Flashing custom firmware to a keyboard carries inherent risk—including temporary or permanent device malfunction if flashed to an incompatible model or interrupted mid-transfer. Always verify your exact hardware model (`Keychron K8 Pro ANSI RGB`, `VID_3434 / PID_0280`) and back up your stock flash before making changes.
+**Neon for Keychron is an independent, unofficial open-source community project and is NOT a product of Keychron. It is not affiliated with, endorsed by, sponsored by, or supported by Keychron. "Keychron", "K8 Pro", and related names are trademarks of their respective owners and are used solely for nominative identification of compatible hardware.**
 
-**This project is an independent community tool and is not affiliated with, endorsed by, or supported by Keychron. Keychron is a trademark of its respective owner. You audit, build, install, and flash everything strictly at your own risk; the authors accept no liability for any damage, bricked hardware, or data loss.**
+**All software, scripts, documentation, and QMK source patches in this repository are provided "AS IS", without warranty of any kind, express or implied (including, without limitation, warranties of merchantability, fitness for a particular purpose, and non-infringement). Flashing custom firmware to a keyboard carries inherent risk, including temporary or permanent bricking if flashed to an incompatible model or interrupted mid-transfer. Always verify your exact hardware model (`Keychron K8 Pro ANSI RGB`, `VID_3434 / PID_0280`) and back up your stock flash before making any changes. Neither the author nor any contributors accept any liability or responsibility for bricked devices, hardware damage, voided manufacturer warranties, or data loss. Use strictly at your own risk.**

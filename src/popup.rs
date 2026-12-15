@@ -220,7 +220,7 @@ unsafe extern "system" fn popup_wndproc(
             };
             draw_text(
                 hdc,
-                "Neon Keychron",
+                "Neon for Keychron",
                 &mut r_title,
                 f_title,
                 rgb(0xf4, 0xf4, 0xf5),
@@ -423,7 +423,7 @@ pub fn create_popup_window(owner: HWND) -> Option<HWND> {
     OWNER_HWND.with(|o| *o.borrow_mut() = owner);
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
-        let class_name = w!("NeonKeychronPopup");
+        let class_name = w!("NeonForKeychronPopup");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(popup_wndproc),
@@ -437,7 +437,7 @@ pub fn create_popup_window(owner: HWND) -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
-            w!("Neon Keychron"),
+            w!("Neon for Keychron"),
             WS_POPUP,
             0,
             0,

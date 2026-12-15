@@ -231,6 +231,11 @@ pub fn handle_raw_input(lparam: isize) -> Option<HidEvent> {
         }
 
         let data_ptr = hid.bRawData.as_ptr();
+        let data_offset = data_ptr as usize - buf.as_ptr() as usize;
+        let total_bytes = report_count.checked_mul(report_size)?;
+        if data_offset.checked_add(total_bytes).is_none_or(|end| end > buf.len()) {
+            return None;
+        }
         for i in 0..report_count {
             let rec = std::slice::from_raw_parts(data_ptr.add(i * report_size), report_size);
             let code = u16::from_le_bytes([rec[1], rec[2]]);

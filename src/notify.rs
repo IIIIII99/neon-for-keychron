@@ -44,7 +44,7 @@ pub fn emit_neon_bus_battery(
 
     let envelope = json!({
         "v": 1,
-        "src": "neon-keychron",
+        "src": "neon-for-keychron",
         "type": "nk.battery",
         "ts": ts,
         "pid": std::process::id(),

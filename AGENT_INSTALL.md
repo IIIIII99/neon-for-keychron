@@ -1,4 +1,8 @@
-# Agentic Installer Guide — Neon Keychron
+# Agentic Installer Guide — Neon for Keychron
+
+> [!WARNING]
+> **UNOFFICIAL OPEN-SOURCE PROJECT — NOT A KEYCHRON PRODUCT.**
+> **Neon for Keychron is an independent, community-developed open-source tool. It is NOT created by, affiliated with, endorsed by, sponsored by, or supported by Keychron. All software, scripts, and QMK firmware patches are provided "AS IS" under open-source licenses (MIT / GPL-2.0-or-later) with NO WARRANTY. Neither the author nor any contributors accept any responsibility or liability for bricked keyboards, hardware damage, voided warranties, or data loss. Use strictly at your own risk.**
 
 > **For AI Agents (Claude Code, Codex, Cursor, Antigravity, T3 Code, Windsurf, etc.):**
 > This document is a deterministic, audit-first installation runbook. Do **not** blindly run scripts or flash keyboard firmware. Follow the phases in order, report your security audit findings to the user, and obtain explicit confirmation before installing or flashing.
@@ -32,9 +36,9 @@ Before executing any build or install command, read the entire application sourc
    - `send_bt_command_async` sends `IOCTL_KEYBOARD_SET_INDICATORS` (`0x000B0008`) strictly to the K8 Pro Bluetooth PDO (`00001124`, `3434`, `0280`, `col01`), preserves `NumLock`/`CapsLock` captured on the UI thread, and restores idle state after each 16-bit frame. Note to user: BT downlink is unauthenticated within the local user session (can toggle RGB/status only; no EEPROM writes).
    - `query_usb_battery_async` runs off the UI thread with `FILE_FLAG_OVERLAPPED` (500 ms timeout + `CancelIo` + `GetOverlappedResult`) on `0xFF60:0x0061` so stock firmware never hangs the app.
 4. **System Touchpoints (`src/config.rs`, `tools/install.ps1`):**
-   - Install path: `%LOCALAPPDATA%\Programs\NeonKeychron\neon-keychron.exe` (user-space, no admin required, no Task Scheduler entries).
-   - Config & cache: `%APPDATA%\neon-keychron\settings.json` and `state.json`.
-   - Autostart: optional `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\NeonKeychron` (only created if toggled by the user in the tray menu).
+   - Install path: `%LOCALAPPDATA%\Programs\NeonForKeychron\neon-for-keychron.exe` (user-space, no admin required, no Task Scheduler entries).
+   - Config & cache: `%APPDATA%\neon-for-keychron\settings.json` and `state.json`.
+   - Autostart: optional `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\NeonForKeychron` (only created if toggled by the user in the tray menu).
 5. **Firmware Source Audit (`firmware/qmk-patch/`):**
    - Inspect `firmware/qmk-patch/keymaps/neon_lab/keymap.c`, `rules.mk`, and `k8_pro_usb_battery.patch`.
    - Verify the firmware only sends battery/RGB status over Consumer Control (`0x0300`–`0x07FF`), decodes NK-BT-LINK LED frames (`ScrollLock`/`Kana`) in `led_update_user` with **zero EEPROM writes**, and responds to USB Raw HID `0xAC` in `via_command_kb` without altering VIA (`0xAA`/`0xAB`).
@@ -68,23 +72,23 @@ Get-PnpDevice | Where-Object { $_.InstanceId -match '3434' -and $_.InstanceId -m
 Always compile from the audited source:
 
 ```powershell
-cargo build --release
+cargo build --release --locked
 ```
 
-Verify the compiled binary exists at `target\release\neon-keychron.exe` (expected size: ~250–300 KB).
+Verify the compiled binary exists at `target\release\neon-for-keychron.exe` (expected size: ~255–300 KB).
 
-Install into `%LOCALAPPDATA%\Programs\NeonKeychron\`:
+Install into `%LOCALAPPDATA%\Programs\NeonForKeychron\`:
 
 ```powershell
 .\tools\install.ps1
 ```
 
-*(Note for sandboxed AI agents on Windows: if your terminal runner uses a Windows Job Object that terminates child processes on shell exit, pass `-NoLaunch` to `install.ps1` and instruct the user to launch `%LOCALAPPDATA%\Programs\NeonKeychron\neon-keychron.exe` directly or via Explorer.)*
+*(Note for sandboxed AI agents on Windows: if your terminal runner uses a Windows Job Object that terminates child processes on shell exit, pass `-NoLaunch` to `install.ps1` and instruct the user to launch `%LOCALAPPDATA%\Programs\NeonForKeychron\neon-for-keychron.exe` directly or via Explorer.)*
 
 Verify the process is running cleanly:
 
 ```powershell
-Get-Process neon-keychron -ErrorAction SilentlyContinue |
+Get-Process neon-for-keychron -ErrorAction SilentlyContinue |
   Select-Object Name, Id, @{N='RAM_MB';E={[Math]::Round($_.WorkingSet64/1MB,2)}}, CPU
 ```
 
@@ -146,18 +150,18 @@ If anything behaves unexpectedly, put the keyboard back into DFU mode (`0483:df1
 
 ## Phase 5 — Clean Uninstall
 
-If the user asks to uninstall Neon Keychron:
+If the user asks to uninstall Neon for Keychron:
 
 ```powershell
-Stop-Process -Name neon-keychron -Force -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\NeonKeychron" -ErrorAction SilentlyContinue
-Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "NeonKeychron" -ErrorAction SilentlyContinue
+Stop-Process -Name neon-for-keychron -Force -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\NeonForKeychron" -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "NeonForKeychron" -ErrorAction SilentlyContinue
 # Optional: remove settings and cached state
-# Remove-Item -Recurse -Force "$env:APPDATA\neon-keychron" -ErrorAction SilentlyContinue
+# Remove-Item -Recurse -Force "$env:APPDATA\neon-for-keychron" -ErrorAction SilentlyContinue
 ```
 
 ---
 
-## Disclaimer
+## Legal Notice & Disclaimer
 
-All software, scripts, and QMK source patches in this repository are provided **"AS IS"** without warranty of any kind. Users and their AI agents assume full responsibility for reviewing, building, installing, and flashing any files. This project is not affiliated with Keychron. Use strictly at your own risk.
+**Neon for Keychron is an unofficial, independent open-source project and is NOT a product of Keychron. All software, scripts, and QMK source patches in this repository are provided "AS IS" without warranty of any kind. Users and their AI agents assume full responsibility for reviewing, building, installing, and flashing any files. Neither the author nor any contributors accept any liability for bricked hardware, device damage, voided warranties, or data loss. Use strictly at your own risk.**

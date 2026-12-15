@@ -1,5 +1,6 @@
 /* Copyright 2021 @ Keychron (https://www.keychron.com)
- * Neon Keychron Lab: Bidirectional Bluetooth Protocol (NK-BT-LINK)
+ * Modifications: Neon for Keychron (Unofficial Open-Source Community Project)
+ * Bidirectional Bluetooth Protocol (NK-BT-LINK):
  * - Uplink (K8 Pro -> PC): Consumer Control Reserved 0x0300..0x07FF
  * - Downlink (PC -> K8 Pro): HID LED Output (CLK=ScrollLock bit 2, DATA=Kana bit 4)
  *
@@ -117,35 +118,37 @@ static void nk_exec_bt_cmd(uint8_t cmd, uint8_t param) {
             nk_send_bt_full_status();
             break;
 #ifdef RGB_MATRIX_ENABLE
+        /* All RGB downlink commands use *_noeeprom() so unauthenticated BT downlink
+         * frames can never wear STM32 flash/EEPROM. */
         case NK_CMD_RGB_TOGGLE:
-            rgb_matrix_toggle();
+            rgb_matrix_toggle_noeeprom();
             nk_send_bt_full_status();
             break;
         case NK_CMD_RGB_ON:
-            rgb_matrix_enable();
+            rgb_matrix_enable_noeeprom();
             nk_send_bt_full_status();
             break;
         case NK_CMD_RGB_OFF:
-            rgb_matrix_disable();
+            rgb_matrix_disable_noeeprom();
             nk_send_bt_full_status();
             break;
         case NK_CMD_RGB_BRIGHTNESS: {
             uint8_t v = (uint8_t)(param * 17u); // 0..15 -> 0..255
-            rgb_matrix_sethsv(rgb_matrix_get_hue(), rgb_matrix_get_sat(), v);
+            rgb_matrix_sethsv_noeeprom(rgb_matrix_get_hue(), rgb_matrix_get_sat(), v);
             nk_send_bt_full_status();
             break;
         }
         case NK_CMD_RGB_MODE_NEXT:
-            rgb_matrix_step();
+            rgb_matrix_step_noeeprom();
             nk_send_bt_full_status();
             break;
         case NK_CMD_RGB_MODE_PREV:
-            rgb_matrix_step_reverse();
+            rgb_matrix_step_reverse_noeeprom();
             nk_send_bt_full_status();
             break;
         case NK_CMD_RGB_SET_HUE: {
             uint8_t h = (uint8_t)(param * 16u);
-            rgb_matrix_sethsv(h, rgb_matrix_get_sat(), rgb_matrix_get_val());
+            rgb_matrix_sethsv_noeeprom(h, rgb_matrix_get_sat(), rgb_matrix_get_val());
             nk_send_bt_full_status();
             break;
         }

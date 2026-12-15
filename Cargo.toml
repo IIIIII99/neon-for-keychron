@@ -1,7 +1,10 @@
 [package]
-name = "neon-keychron"
-version = "0.2.1"
+name = "neon-for-keychron"
+version = "0.2.2"
 edition = "2021"
+description = "Unofficial, independent open-source Windows tray utility for Keychron K8 Pro ANSI RGB (battery telemetry and wireless RGB via QMK)"
+license = "MIT"
+repository = "https://github.com/IIIIII99/neon-for-keychron"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

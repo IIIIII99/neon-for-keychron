@@ -50,7 +50,7 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("neon-keychron");
+    let dir = base.join("neon-for-keychron");
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -106,7 +106,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "NeonKeychron";
+const RUN_VALUE: &str = "NeonForKeychron";
 
 pub fn is_autostart_enabled() -> bool {
     unsafe {

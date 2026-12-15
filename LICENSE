@@ -1,14 +1,14 @@
-# License
+# License & Legal Notices
 
-This repository uses dual licensing by directory to maintain full legal
-compliance with QMK Firmware's GPLv2 license while keeping the Windows utility
-permissively licensed:
+This repository uses dual open-source licensing by directory to maintain full
+legal compliance with QMK Firmware's GPLv2 license while keeping the Windows
+utility permissively licensed:
 
 ---
 
 ## 1. Windows Application (`src/`, `tools/`, `docs/`) — MIT License
 
-Copyright (c) 2026 IIIIII99 and Neon Keychron Contributors
+Copyright (c) 2026 IIIIII99 and Neon for Keychron Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -42,3 +42,20 @@ The full verbatim text of the GNU General Public License v2.0 is included in
 
 No original or precompiled Keychron firmware binaries are distributed in this
 public repository.
+
+---
+
+## 3. Trademark, Non-Affiliation & No-Liability Notice
+
+**Neon for Keychron** is an independent, unofficial open-source community
+project. It is **not** a product of Keychron and is **not** affiliated with,
+endorsed by, sponsored by, or supported by Keychron.
+
+"Keychron", "K8 Pro", and related product names are trademarks of their
+respective owners and are referenced solely for nominative identification of
+compatible hardware.
+
+Neither the author nor any contributors accept any responsibility or liability
+for bricked hardware, device malfunction, voided manufacturer warranties, or
+data loss resulting from building, installing, running, or flashing any
+software or firmware patch in this repository. Use strictly at your own risk.
