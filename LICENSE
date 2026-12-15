@@ -1,0 +1,44 @@
+# License
+
+This repository uses dual licensing by directory to maintain full legal
+compliance with QMK Firmware's GPLv2 license while keeping the Windows utility
+permissively licensed:
+
+---
+
+## 1. Windows Application (`src/`, `tools/`, `docs/`) — MIT License
+
+Copyright (c) 2026 IIIIII99 and Neon Keychron Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+## 2. QMK Firmware Source Patch (`firmware/qmk-patch/`) — GPL-2.0-or-later
+
+The QMK keymap and source patch in `firmware/qmk-patch/` are derived from
+[Keychron/qmk_firmware](https://github.com/Keychron/qmk_firmware) (based on
+QMK Firmware) and are licensed under the **GNU General Public License v2.0 or
+later (GPL-2.0-or-later)**.
+
+The full verbatim text of the GNU General Public License v2.0 is included in
+[`firmware/qmk-patch/LICENSE-GPL-2.0.txt`](firmware/qmk-patch/LICENSE-GPL-2.0.txt).
+
+No original or precompiled Keychron firmware binaries are distributed in this
+public repository.

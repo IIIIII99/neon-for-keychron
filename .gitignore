@@ -1,0 +1,23 @@
+# Build & dependencies
+target/
+node_modules/
+dist/
+build/
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+secrets.dpapi
+
+# Compiled binaries & personal backups
+*.exe
+*.msi
+*.dll
+*.onnx
+firmware/*.bin
+firmware/backup/
+firmware/qmk_firmware/

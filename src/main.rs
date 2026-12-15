@@ -1,0 +1,583 @@
+#![windows_subsystem = "windows"]
+
+mod config;
+mod hid;
+mod icon;
+mod notify;
+mod popup;
+
+use config::{
+    is_autostart_enabled, load_cached_state, load_settings, save_cached_state, set_autostart,
+    settings_path, CachedState, Settings,
+};
+use hid::{
+    handle_raw_input, query_usb_battery, register_consumer_raw_input, send_bt_command_async,
+    HidEvent, Transport, NK_CMD_PING_STATUS, NK_CMD_RGB_BRIGHTNESS, NK_CMD_RGB_MODE_NEXT,
+    NK_CMD_RGB_TOGGLE,
+};
+use icon::create_battery_tray_icon;
+use popup::{
+    create_popup_window, toggle_popup_near_tray, update_popup_snapshot, PopupSnapshot,
+    ACTION_PING_SYNC, ACTION_RGB_BRIGHT, ACTION_RGB_DIM, ACTION_RGB_NEXT_MODE, ACTION_RGB_TOGGLE,
+    WM_APP_POPUP_ACTION,
+};
+use std::cell::RefCell;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Shell::{
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DispatchMessageW, GetCursorPos, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_INPUT, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+};
+
+const WM_APP_TRAY: u32 = WM_APP + 1;
+const TRAY_UID: u32 = 1;
+
+const IDM_REFRESH: usize = 1001;
+const IDM_RELOAD_SETTINGS: usize = 1002;
+const IDM_AUTOSTART: usize = 1003;
+const IDM_OPEN_SETTINGS: usize = 1004;
+const IDM_EXIT: usize = 1005;
+
+struct AppState {
+    owner_hwnd: HWND,
+    popup_hwnd: HWND,
+    tray_icon: Option<HICON>,
+    taskbar_created_msg: u32,
+    settings: Settings,
+    percent: Option<u8>,
+    voltage_mv: Option<u16>,
+    charging: bool,
+    transport: Transport,
+    last_update: String,
+    rgb_enabled: Option<bool>,
+    rgb_brightness: Option<u8>,
+    rgb_mode: Option<u8>,
+    low_notified: bool,
+    crit_notified: bool,
+    last_charging_known: Option<bool>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+fn now_hhmm() -> String {
+    unsafe {
+        let st = windows::Win32::System::SystemInformation::GetLocalTime();
+        format!("{:02}:{:02}", st.wHour, st.wMinute)
+    }
+}
+
+fn fill_wide_buf(dst: &mut [u16], text: &str) {
+    dst.fill(0);
+    for (i, ch) in text.encode_utf16().take(dst.len().saturating_sub(1)).enumerate() {
+        dst[i] = ch;
+    }
+}
+
+fn make_tooltip(st: &AppState) -> String {
+    match st.percent {
+        Some(p) => {
+            let mut s = format!("Neon Keychron · {}%", p);
+            if st.charging {
+                s.push_str(" (Charging)");
+            }
+            if let Some(mv) = st.voltage_mv {
+                s.push_str(&format!(" · {:.2}V", mv as f32 / 1000.0));
+            }
+            s.push_str(&format!(" · {}", st.transport.label()));
+            s
+        }
+        None => "Neon Keychron · waiting for reading".to_string(),
+    }
+}
+
+fn persist_state(st: &AppState) {
+    save_cached_state(&CachedState {
+        percent: st.percent,
+        voltage_mv: st.voltage_mv,
+        charging: st.charging,
+        transport: st.transport.bus_str().to_string(),
+        last_update: st.last_update.clone(),
+        rgb_enabled: st.rgb_enabled,
+        rgb_brightness: st.rgb_brightness,
+        rgb_mode: st.rgb_mode,
+    });
+}
+
+fn sync_tray_and_popup(st: &mut AppState, add: bool) {
+    let new_icon = create_battery_tray_icon(st.percent, st.charging);
+    if let Some(old) = st.tray_icon.take() {
+        unsafe {
+            let _ = DestroyIcon(old);
+        }
+    }
+    st.tray_icon = new_icon;
+
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: st.owner_hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_APP_TRAY,
+        hIcon: st.tray_icon.unwrap_or_default(),
+        ..Default::default()
+    };
+    fill_wide_buf(&mut nid.szTip, &make_tooltip(st));
+
+    unsafe {
+        let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &nid);
+    }
+
+    update_popup_snapshot(
+        st.popup_hwnd,
+        PopupSnapshot {
+            percent: st.percent,
+            voltage_mv: st.voltage_mv,
+            charging: st.charging,
+            transport: st.transport,
+            last_update: st.last_update.clone(),
+            rgb_enabled: st.rgb_enabled,
+            rgb_brightness: st.rgb_brightness,
+            rgb_mode: st.rgb_mode,
+        },
+    );
+}
+
+fn emit_bus_if_known(st: &AppState) {
+    if let Some(pct) = st.percent {
+        notify::emit_neon_bus_battery(
+            &st.settings,
+            pct,
+            st.voltage_mv,
+            st.charging,
+            st.transport.bus_str(),
+        );
+    }
+}
+
+fn send_balloon(st: &AppState, title: &str, body: &str, warning: bool) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: st.owner_hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: if warning { NIIF_WARNING } else { NIIF_INFO },
+        ..Default::default()
+    };
+    fill_wide_buf(&mut nid.szInfoTitle, title);
+    fill_wide_buf(&mut nid.szInfo, body);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn apply_battery_update(
+    st: &mut AppState,
+    percent: u8,
+    voltage_mv: Option<u16>,
+    charging: bool,
+    transport: Transport,
+) {
+    st.percent = Some(percent);
+    if voltage_mv.is_some() {
+        st.voltage_mv = voltage_mv;
+    }
+    st.charging = charging;
+    st.transport = transport;
+    st.last_update = now_hhmm();
+
+    sync_tray_and_popup(st, false);
+    persist_state(st);
+    emit_bus_if_known(st);
+
+    if st.settings.notify_charging_change {
+        if let Some(prev_ch) = st.last_charging_known {
+            if prev_ch != charging {
+                if charging {
+                    send_balloon(
+                        st,
+                        "Neon Keychron",
+                        &format!("K8 Pro charging ({}%)", percent),
+                        false,
+                    );
+                } else {
+                    send_balloon(
+                        st,
+                        "Neon Keychron",
+                        &format!("K8 Pro unplugged ({}%)", percent),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    st.last_charging_known = Some(charging);
+
+    if st.settings.notify_low_battery && !charging {
+        if percent <= st.settings.critical_battery_threshold && !st.crit_notified {
+            st.crit_notified = true;
+            st.low_notified = true;
+            send_balloon(
+                st,
+                "Neon Keychron — Critical Battery",
+                &format!("Keychron K8 Pro is at {}%. Connect USB-C.", percent),
+                true,
+            );
+        } else if percent <= st.settings.low_battery_threshold && !st.low_notified {
+            st.low_notified = true;
+            send_balloon(
+                st,
+                "Neon Keychron — Low Battery",
+                &format!("Keychron K8 Pro battery is at {}%.", percent),
+                true,
+            );
+        }
+    }
+    if percent > st.settings.low_battery_threshold + 5 || charging {
+        st.low_notified = false;
+        st.crit_notified = false;
+    }
+}
+
+fn try_refresh_all(st: &mut AppState) {
+    if let Some(reading) = query_usb_battery() {
+        apply_battery_update(
+            st,
+            reading.percent,
+            Some(reading.voltage_mv),
+            reading.charging,
+            Transport::Usb,
+        );
+    } else {
+        send_bt_command_async(NK_CMD_PING_STATUS, 0);
+        emit_bus_if_known(st);
+    }
+}
+
+fn show_context_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let autostart = is_autostart_enabled();
+        let _ = AppendMenuW(menu, MF_STRING, IDM_REFRESH, w!("Refresh (BT / USB)"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            IDM_RELOAD_SETTINGS,
+            w!("Reload settings"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if autostart { MF_CHECKED } else { MF_UNCHECKED },
+            IDM_AUTOSTART,
+            w!("Start with Windows"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            IDM_OPEN_SETTINGS,
+            w!("Settings (settings.json)"),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT, w!("Exit"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+    }
+}
+
+unsafe extern "system" fn owner_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let is_taskbar_created = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|s| s.taskbar_created_msg != 0 && msg == s.taskbar_created_msg)
+            .unwrap_or(false)
+    });
+    if is_taskbar_created {
+        STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                sync_tray_and_popup(st, true);
+            }
+        });
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_INPUT => {
+            if let Some(ev) = handle_raw_input(lparam.0) {
+                STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        match ev {
+                            HidEvent::Battery {
+                                percent,
+                                charging,
+                                transport,
+                            } => {
+                                apply_battery_update(st, percent, None, charging, transport);
+                            }
+                            HidEvent::Voltage {
+                                voltage_mv,
+                                transport,
+                            } => {
+                                st.voltage_mv = Some(voltage_mv);
+                                st.transport = transport;
+                                st.last_update = now_hhmm();
+                                sync_tray_and_popup(st, false);
+                                persist_state(st);
+                                emit_bus_if_known(st);
+                            }
+                            HidEvent::RgbState {
+                                enabled,
+                                brightness_pct,
+                                transport,
+                            } => {
+                                st.rgb_enabled = Some(enabled);
+                                st.rgb_brightness = Some(brightness_pct);
+                                st.transport = transport;
+                                sync_tray_and_popup(st, false);
+                                persist_state(st);
+                            }
+                            HidEvent::RgbMode { mode, transport } => {
+                                st.rgb_mode = Some(mode);
+                                st.transport = transport;
+                                sync_tray_and_popup(st, false);
+                                persist_state(st);
+                            }
+                            HidEvent::RgbHue { transport, .. } => {
+                                st.transport = transport;
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_DEVICECHANGE => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if let Some(reading) = query_usb_battery() {
+                        apply_battery_update(
+                            st,
+                            reading.percent,
+                            Some(reading.voltage_mv),
+                            reading.charging,
+                            Transport::Usb,
+                        );
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_POPUP_ACTION => {
+            let act = wparam.0;
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    match act {
+                        ACTION_RGB_TOGGLE => send_bt_command_async(NK_CMD_RGB_TOGGLE, 0),
+                        ACTION_RGB_DIM => {
+                            let cur = st.rgb_brightness.unwrap_or(100);
+                            let step = ((cur as u16 * 15) / 100).saturating_sub(2) as u8;
+                            send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step);
+                        }
+                        ACTION_RGB_BRIGHT => {
+                            let cur = st.rgb_brightness.unwrap_or(50);
+                            let step = (((cur as u16 * 15) / 100) + 2).min(15) as u8;
+                            send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step);
+                        }
+                        ACTION_RGB_NEXT_MODE => send_bt_command_async(NK_CMD_RGB_MODE_NEXT, 0),
+                        ACTION_PING_SYNC => try_refresh_all(st),
+                        _ => {}
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_TRAY => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            match ev {
+                WM_LBUTTONUP => {
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow().as_ref() {
+                            toggle_popup_near_tray(st.popup_hwnd);
+                        }
+                    });
+                }
+                WM_RBUTTONUP => {
+                    show_context_menu(hwnd);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let cmd = wparam.0 & 0xFFFF;
+            match cmd {
+                IDM_REFRESH => {
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            try_refresh_all(st);
+                        }
+                    });
+                }
+                IDM_RELOAD_SETTINGS => {
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            st.settings = load_settings();
+                            emit_bus_if_known(st);
+                        }
+                    });
+                }
+                IDM_AUTOSTART => {
+                    let cur = is_autostart_enabled();
+                    let _ = set_autostart(!cur);
+                }
+                IDM_OPEN_SETTINGS => {
+                    let p = settings_path();
+                    let wide: Vec<u16> = p
+                        .to_string_lossy()
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let _ = ShellExecuteW(
+                        hwnd,
+                        w!("open"),
+                        PCWSTR(wide.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+                IDM_EXIT => {
+                    PostQuitMessage(0);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            STATE.with(|cell| {
+                if let Some(mut st) = cell.borrow_mut().take() {
+                    let nid = NOTIFYICONDATAW {
+                        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                        hWnd: st.owner_hwnd,
+                        uID: TRAY_UID,
+                        ..Default::default()
+                    };
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                    if let Some(icon) = st.tray_icon.take() {
+                        let _ = DestroyIcon(icon);
+                    }
+                }
+            });
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn main() {
+    unsafe {
+        let _mutex = CreateMutexW(None, true, w!("Local\\neon-keychron"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+
+        let hinst = match GetModuleHandleW(None) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+
+        let class_name = w!("NeonKeychronOwner");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(owner_wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let Ok(owner_hwnd) = CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!("Neon Keychron"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let Some(popup_hwnd) = create_popup_window(owner_hwnd) else {
+            return;
+        };
+
+        let _ = register_consumer_raw_input(owner_hwnd);
+        let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        let settings = load_settings();
+        let cached = load_cached_state().unwrap_or_default();
+
+        STATE.with(|cell| {
+            let mut st = AppState {
+                owner_hwnd,
+                popup_hwnd,
+                tray_icon: None,
+                taskbar_created_msg,
+                settings,
+                percent: cached.percent,
+                voltage_mv: cached.voltage_mv,
+                charging: cached.charging,
+                transport: Transport::from_str(&cached.transport),
+                last_update: if cached.last_update.is_empty() {
+                    "waiting...".to_string()
+                } else {
+                    cached.last_update
+                },
+                rgb_enabled: cached.rgb_enabled,
+                rgb_brightness: cached.rgb_brightness,
+                rgb_mode: cached.rgb_mode,
+                low_notified: false,
+                crit_notified: false,
+                last_charging_known: None,
+            };
+            sync_tray_and_popup(&mut st, true);
+            try_refresh_all(&mut st);
+            *cell.borrow_mut() = Some(st);
+        });
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

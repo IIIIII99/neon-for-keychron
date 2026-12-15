@@ -1,0 +1,36 @@
+diff --git a/keyboards/keychron/k8_pro/k8_pro.c b/keyboards/keychron/k8_pro/k8_pro.c
+index ba0cd7e..4f3041e 100644
+--- a/keyboards/keychron/k8_pro/k8_pro.c
++++ b/keyboards/keychron/k8_pro/k8_pro.c
+@@ -15,6 +15,9 @@
+  */
+ 
+ #include "k8_pro.h"
++#ifdef RAW_ENABLE
++#    include "raw_hid.h"
++#endif
+ #ifdef KC_BLUETOOTH_ENABLE
+ #    include "ckbt51.h"
+ #    include "bluetooth.h"
+@@ -303,6 +306,21 @@ bool via_command_kb(uint8_t *data, uint8_t length) {
+         case 0xAB:
+             factory_test_rx(data, length);
+             break;
++#endif
++#if defined(KC_BLUETOOTH_ENABLE) && defined(RAW_ENABLE)
++        case 0xAC: {
++            uint8_t  resp[32] = {0};
++            uint8_t  pct      = battery_get_percentage();
++            uint16_t mv       = battery_get_voltage();
++            resp[0]           = 0xAC;
++            resp[1]           = pct > 100 ? 100 : pct;
++            resp[2]           = mv & 0xFF;
++            resp[3]           = (mv >> 8) & 0xFF;
++            resp[4]           = usb_power_connected() ? 1 : 0;
++            resp[5]           = (uint8_t)get_transport();
++            raw_hid_send(resp, length <= 32 ? length : 32);
++            break;
++        }
+ #endif
+         default:
+             return false;
