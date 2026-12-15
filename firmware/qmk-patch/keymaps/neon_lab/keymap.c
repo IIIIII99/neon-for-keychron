@@ -151,8 +151,9 @@ static void nk_exec_bt_cmd(uint8_t cmd, uint8_t param) {
         }
 #endif
         case NK_CMD_NKRO_TOGGLE:
+            /* RAM-only toggle: intentionally avoids eeconfig_update_keymap() so
+             * unauthenticated BT downlink frames can never cause STM32 flash/EEPROM wear. */
             keymap_config.nkro = !keymap_config.nkro;
-            eeconfig_update_keymap(keymap_config.raw);
             nk_send_bt_full_status();
             break;
         default:

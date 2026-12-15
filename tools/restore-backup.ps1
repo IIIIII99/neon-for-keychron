@@ -1,10 +1,12 @@
 param(
-    [string]$BinPath = ""
+    [string]$BinPath = "",
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $backupDir = Join-Path $repo "firmware\backup"
+$expectedSize = 262144  # 256 KB full STM32L432 flash dump
 
 if (-not $BinPath) {
     $candidates = @()
@@ -25,6 +27,18 @@ if (-not (Test-Path $BinPath)) {
     exit 1
 }
 
+$fileItem = Get-Item $BinPath
+$sha256 = (Get-FileHash -Path $BinPath -Algorithm SHA256).Hash
+
+Write-Host "Image path : $($fileItem.FullName)"
+Write-Host "Image size : $($fileItem.Length) bytes (expected stock dump: $expectedSize bytes)"
+Write-Host "SHA256     : $sha256"
+
+if ($fileItem.Length -ne $expectedSize -and -not $Force) {
+    Write-Error "Refusing to flash: image size ($($fileItem.Length) B) does not match a full 256 KB ($expectedSize B) stock flash backup. Verify the file and re-run with -Force if intentional."
+    exit 1
+}
+
 $dfuCmd = Get-Command dfu-util -ErrorAction SilentlyContinue
 $dfu = if ($dfuCmd) {
     $dfuCmd.Source
@@ -42,11 +56,21 @@ if (-not $dfu) {
     exit 1
 }
 
+Write-Host ""
 Write-Host "Checking STM32 DFU devices (VID 0483:DF11)..."
 & $dfu -l
-Write-Host ""
-Write-Host "Flashing backup image: $BinPath"
-& $dfu -a 0 -d 0483:df11 -s 0x08000000:leave -D $BinPath
+
+if (-not $Force) {
+    Write-Host ""
+    $confirm = Read-Host "Type FLASH to write this image to Keychron K8 Pro (STM32 DFU 0483:df11)"
+    if ($confirm -cne "FLASH") {
+        Write-Host "Aborted by user."
+        exit 1
+    }
+}
+
+Write-Host "Flashing backup image: $($fileItem.FullName)"
+& $dfu -a 0 -d 0483:df11 -s 0x08000000:leave -D $fileItem.FullName
 if ($LASTEXITCODE -ne 0) {
     Write-Error "dfu-util exited with error code $LASTEXITCODE"
     exit $LASTEXITCODE

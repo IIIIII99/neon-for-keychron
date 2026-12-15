@@ -12,8 +12,13 @@ if (Test-Path $cargoBin) {
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 
+# Strip local user profile paths from panic strings in the compiled binary
+if (-not $env:RUSTFLAGS) {
+    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=."
+}
+
 Write-Host "Building neon-keychron (release)..."
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $built = Join-Path $repo "target\release\neon-keychron.exe"
@@ -29,11 +34,7 @@ Write-Host "Installed: $installExe ($([Math]::Round((Get-Item $installExe).Lengt
 
 if ($CopyArtifactsTo -and (Test-Path $CopyArtifactsTo)) {
     Copy-Item -Force $built (Join-Path $CopyArtifactsTo "neon-keychron.exe")
-    $fw = Join-Path $repo "firmware\keychron_k8_pro_ansi_rgb_neon_battery.bin"
-    if (Test-Path $fw) {
-        Copy-Item -Force $fw (Join-Path $CopyArtifactsTo "keychron_k8_pro_ansi_rgb_neon_battery.bin")
-    }
-    Write-Host "Copied release artifacts to $CopyArtifactsTo"
+    Write-Host "Copied release binary to $CopyArtifactsTo"
 }
 
 if (-not $NoLaunch) {

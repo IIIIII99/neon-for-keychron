@@ -1,5 +1,5 @@
 use crate::hid::Transport;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, LoadCursorW, PostMessageW, RegisterClassW,
     SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW,
@@ -58,6 +59,7 @@ impl Default for PopupSnapshot {
 thread_local! {
     static SNAPSHOT: RefCell<PopupSnapshot> = RefCell::new(PopupSnapshot::default());
     static OWNER_HWND: RefCell<HWND> = RefCell::new(HWND::default());
+    static LAST_DEACTIVATE_MS: Cell<u64> = const { Cell::new(0) };
 }
 
 const POPUP_W: i32 = 284;
@@ -157,6 +159,7 @@ unsafe extern "system" fn popup_wndproc(
     match msg {
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                LAST_DEACTIVATE_MS.with(|t| t.set(GetTickCount64()));
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
             LRESULT(0)
@@ -479,6 +482,13 @@ pub fn toggle_popup_near_tray(hwnd: HWND) {
     unsafe {
         if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            return;
+        }
+        // Prevent the classic tray toggle race where clicking the tray icon first fires
+        // WM_ACTIVATE(WA_INACTIVE) to hide the popup and then WM_LBUTTONUP immediately reopens it.
+        let now = GetTickCount64();
+        let last_hide = LAST_DEACTIVATE_MS.with(|t| t.get());
+        if now.saturating_sub(last_hide) < 250 {
             return;
         }
         let mut wa = RECT::default();

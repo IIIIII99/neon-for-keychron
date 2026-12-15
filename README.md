@@ -61,7 +61,7 @@ This repository is intentionally **source-only** (no prebuilt `.exe` files and n
 #### What is "Agentic Install"?
 Instead of downloading an unknown `.exe` or blindly running install scripts from the internet, **Agentic Install** lets your own AI coding agent (**Claude Code**, **Codex**, **Cursor**, **Antigravity**, **T3 Code**, **Windsurf**, etc.) act as a personal security auditor and installer:
 
-1. **Read-Only Security Audit:** Your agent reads the entire codebase (~600 lines of Rust in `src/`, the PowerShell scripts in `tools/`, and the QMK patch in `firmware/qmk-patch/`) and checks every security invariant (zero networking, zero keylogging, strict `VID_3434/PID_0280` filtering, no admin/UAC elevation).
+1. **Read-Only Security Audit:** Your agent reads the entire codebase (~2,200 lines of pure Rust across 6 modules in `src/`, the PowerShell scripts in `tools/`, and the QMK patch in `firmware/qmk-patch/`) and checks every security invariant (zero networking, zero keylogging, strict `VID_3434/PID_0280` filtering, no admin/UAC elevation).
 2. **Human Approval Gate:** The agent presents a PASS/FAIL audit report to you and **waits for your explicit approval** before running any build or install step.
 3. **Hardware Pre-Flight & Local Build:** After you approve, the agent checks that your Keychron K8 Pro (`VID_3434 / PID_0280`) is detected, compiles `neon-keychron.exe` locally from the exact source code it just audited, and installs it into `%LOCALAPPDATA%\Programs\NeonKeychron\`.
 4. **Safe Firmware Workflow (Optional & Backup-First):** If you also want the custom QMK firmware, the agent clones Keychron's official open-source QMK repo, applies our patch from `firmware/qmk-patch/`, compiles the firmware locally, **dumps a verified 256 KB backup of your stock flash first**, and only flashes after your explicit confirmation.
@@ -153,8 +153,9 @@ This compiles `--release` locally, installs to `%LOCALAPPDATA%\Programs\NeonKeyc
 - **Zero network code:** `Cargo.toml` depends exclusively on `serde`, `serde_json`, and `windows`.
 - **No keylogging:** `WM_INPUT` registers only Consumer Control (`0x000C:0x0001`), strictly filtered to `VID_3434 / PID_0280`.
 - **No admin privileges:** Runs entirely in user space (`%LOCALAPPDATA%` & `%APPDATA%`).
-- **Local IPC opt-in:** Named-pipe event emitter (`src/notify.rs`) is disabled by default and restricted strictly to `\\.\pipe\*` paths.
-- **100% source-only public repo:** No opaque `.exe` or `.bin` blobs.
+- **Local IPC opt-in:** Named-pipe event emitter (`src/notify.rs`) is disabled by default, strictly validates `\\.\pipe\<name>` (rejecting `..`, slashes, and file paths), and writes asynchronously with a 150 ms overlapped timeout.
+- **Known protocol boundary (BT downlink):** The NK-BT-LINK Bluetooth downlink uses `IOCTL_KEYBOARD_SET_INDICATORS` with a 4-bit magic nibble and 4-bit XOR checksum and is **unauthenticated** within the local Windows user session. Any process running in the same user session could toggle keyboard RGB or request status. To prevent flash wear, **no BT downlink command writes to STM32 EEPROM/flash** (e.g., NKRO toggle is RAM-only).
+- **100% source-only public repo:** No opaque `.exe` or `.bin` blobs; `tools/install.ps1` remaps local home paths (`--remap-path-prefix`) during release builds.
 
 ---
 

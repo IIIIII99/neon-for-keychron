@@ -10,7 +10,9 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
     HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
 };
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, HWND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_IO_PENDING, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
@@ -23,6 +25,7 @@ use windows::Win32::UI::Input::{
     RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME,
     RID_DEVICE_INFO, RID_INPUT, RIM_TYPEHID,
 };
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const KEYCHRON_VID: u32 = 0x3434;
 pub const K8_PRO_ANSI_RGB_PID: u32 = 0x0280;
@@ -44,10 +47,28 @@ pub const NK_CMD_RGB_TOGGLE: u8 = 0x2;
 pub const NK_CMD_RGB_BRIGHTNESS: u8 = 0x5;
 pub const NK_CMD_RGB_MODE_NEXT: u8 = 0x6;
 
+pub const WM_APP_USB_READING: u32 = WM_APP + 3;
+
 const IOCTL_KEYBOARD_SET_INDICATORS: u32 = 0x000B_0008;
 const GUID_DEVINTERFACE_KEYBOARD: GUID = GUID::from_u128(0x884b96c3_56ef_11d1_bc8c_00a0c91405dd);
 
 static BT_TX_BUSY: AtomicBool = AtomicBool::new(false);
+static USB_RX_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Reads the current NumLock/CapsLock indicator mask on the UI thread (which owns a Win32
+/// message queue, ensuring `GetKeyState` reflects up-to-date lock states).
+pub fn current_lock_led_flags() -> u16 {
+    unsafe {
+        let mut flags: u16 = 0;
+        if (GetKeyState(VK_NUMLOCK.0 as i32) & 1) != 0 {
+            flags |= 0x0002;
+        }
+        if (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 {
+            flags |= 0x0004;
+        }
+        flags
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -348,7 +369,8 @@ fn find_bt_k8_keyboard_path() -> Option<Vec<u16>> {
 /// Sends a 16-bit NK-BT-LINK command frame over Bluetooth asynchronously on a background thread
 /// so the UI thread never blocks. Uses CLK=ScrollLock(0x0001) and DATA=Kana(0x0008) directly on
 /// the K8 Pro BT PDO without affecting Windows global key states.
-pub fn send_bt_command_async(cmd: u8, param: u8) {
+/// `base_flags` must be captured on the UI thread via `current_lock_led_flags()`.
+pub fn send_bt_command_async(cmd: u8, param: u8, base_flags: u16) {
     if BT_TX_BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -380,14 +402,6 @@ pub fn send_bt_command_async(cmd: u8, param: u8) {
             ) else {
                 return;
             };
-
-            let mut base_flags: u16 = 0;
-            if (GetKeyState(VK_NUMLOCK.0 as i32) & 1) != 0 {
-                base_flags |= 0x0002;
-            }
-            if (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 {
-                base_flags |= 0x0004;
-            }
 
             let delay = Duration::from_millis(25);
             let mut returned = 0u32;
@@ -458,11 +472,49 @@ impl Drop for BusyResetGuard {
     }
 }
 
+struct UsbBusyResetGuard;
+impl Drop for UsbBusyResetGuard {
+    fn drop(&mut self) {
+        USB_RX_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct UsbBatteryReading {
     pub percent: u8,
     pub voltage_mv: u16,
     pub charging: bool,
+}
+
+/// Runs `query_usb_battery()` off the UI thread so `WM_DEVICECHANGE` bursts and Refresh clicks
+/// never stall the tray UI. Posts `WM_APP_USB_READING` back to `owner_hwnd` on success, or
+/// optionally falls back to an async Bluetooth `PING` frame.
+pub fn query_usb_battery_async(owner_hwnd: HWND, fallback_bt_ping: bool, base_flags: u16) {
+    if USB_RX_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let hwnd_raw = owner_hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let _guard = UsbBusyResetGuard;
+        if let Some(reading) = query_usb_battery() {
+            let wparam = (reading.percent as usize) | ((reading.charging as usize) << 8);
+            let lparam = reading.voltage_mv as isize;
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut std::ffi::c_void),
+                    WM_APP_USB_READING,
+                    WPARAM(wparam),
+                    LPARAM(lparam),
+                );
+            }
+        } else if fallback_bt_ping {
+            send_bt_command_async(NK_CMD_PING_STATUS, 0, base_flags);
+        }
+    });
 }
 
 /// On-demand USB Raw HID query (0xAC) with hard 500 ms overlapped timeout so it never hangs
@@ -600,6 +652,8 @@ pub fn query_usb_battery() -> Option<UsbBatteryReading> {
 
                         if !r_ok {
                             let _ = CancelIo(handle);
+                            let mut ignored = 0u32;
+                            let _ = GetOverlappedResult(handle, &ov_r, &mut ignored, true);
                         } else if read >= 7 && in_buf[1] == RAW_HID_CMD_BATTERY && in_buf[2] <= 100 {
                             let pct = in_buf[2];
                             let mv = u16::from_le_bytes([in_buf[3], in_buf[4]]);
@@ -612,6 +666,8 @@ pub fn query_usb_battery() -> Option<UsbBatteryReading> {
                         }
                     } else {
                         let _ = CancelIo(handle);
+                        let mut ignored = 0u32;
+                        let _ = GetOverlappedResult(handle, &ov_w, &mut ignored, true);
                     }
                     let _ = CloseHandle(evt);
                 }

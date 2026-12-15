@@ -18,26 +18,26 @@
 
 ## Phase 1 — Mandatory Security & Code Audit (Read-Only)
 
-Before executing any build or install command, read the entire application source (6 small Rust files in `src/`, plus `Cargo.toml`, `tools/*.ps1`, and the QMK firmware patch in `firmware/qmk-patch/`) and verify the following invariants:
+Before executing any build or install command, read the entire application source (6 Rust modules in `src/`, ~2,200 lines total, plus `Cargo.toml`, `tools/*.ps1`, and the QMK firmware patch in `firmware/qmk-patch/`) and verify the following invariants:
 
 1. **Dependencies (`Cargo.toml`):**
    - Only `serde`, `serde_json`, and `windows` (Win32 API bindings).
    - **Zero** networking crates (`reqwest`, `hyper`, `tokio`, `std::net` — none should exist).
 2. **Offline / Privacy Invariant (`src/`):**
    - Verify there are no network calls, external URLs, telemetry endpoints, hardcoded IPs, or credential reads.
-   - Verify `src/notify.rs` only writes to a local Windows named pipe starting with `\\.\pipe\` and is **disabled by default** (`neon_island_bus_enabled: false` in `src/config.rs`).
+   - Verify `src/notify.rs` strictly validates `\\.\pipe\<alphanumeric/._->` (rejecting path traversal like `..` or extra separators), writes asynchronously with an overlapped timeout, and is **disabled by default** (`neon_island_bus_enabled: false` in `src/config.rs`).
 3. **Device Filtering & Input Safety (`src/hid.rs`):**
    - `WM_INPUT` (`RIDEV_INPUTSINK`) only listens to Consumer Control (`UsagePage 0x000C`, `Usage 0x0001`) and discards any device not matching `VID_3434` / `PID_0280`.
    - It does **not** register a keyboard hook (`WH_KEYBOARD_LL`) and does **not** log keystrokes.
-   - `send_bt_command_async` sends `IOCTL_KEYBOARD_SET_INDICATORS` (`0x000B0008`) strictly to the K8 Pro Bluetooth PDO (`00001124`, `3434`, `0280`, `col01`), preserves `NumLock`/`CapsLock`, and restores idle state after each 16-bit frame.
-   - `query_usb_battery` uses `FILE_FLAG_OVERLAPPED` with a 500 ms timeout and `CancelIo` on `0xFF60:0x0061` so stock firmware never hangs the app.
+   - `send_bt_command_async` sends `IOCTL_KEYBOARD_SET_INDICATORS` (`0x000B0008`) strictly to the K8 Pro Bluetooth PDO (`00001124`, `3434`, `0280`, `col01`), preserves `NumLock`/`CapsLock` captured on the UI thread, and restores idle state after each 16-bit frame. Note to user: BT downlink is unauthenticated within the local user session (can toggle RGB/status only; no EEPROM writes).
+   - `query_usb_battery_async` runs off the UI thread with `FILE_FLAG_OVERLAPPED` (500 ms timeout + `CancelIo` + `GetOverlappedResult`) on `0xFF60:0x0061` so stock firmware never hangs the app.
 4. **System Touchpoints (`src/config.rs`, `tools/install.ps1`):**
    - Install path: `%LOCALAPPDATA%\Programs\NeonKeychron\neon-keychron.exe` (user-space, no admin required, no Task Scheduler entries).
    - Config & cache: `%APPDATA%\neon-keychron\settings.json` and `state.json`.
    - Autostart: optional `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\NeonKeychron` (only created if toggled by the user in the tray menu).
 5. **Firmware Source Audit (`firmware/qmk-patch/`):**
    - Inspect `firmware/qmk-patch/keymaps/neon_lab/keymap.c`, `rules.mk`, and `k8_pro_usb_battery.patch`.
-   - Verify the firmware only sends battery/RGB status over Consumer Control (`0x0300`–`0x07FF`), decodes NK-BT-LINK LED frames (`ScrollLock`/`Kana`) in `led_update_user`, and responds to USB Raw HID `0xAC` in `via_command_kb` without altering VIA (`0xAA`/`0xAB`).
+   - Verify the firmware only sends battery/RGB status over Consumer Control (`0x0300`–`0x07FF`), decodes NK-BT-LINK LED frames (`ScrollLock`/`Kana`) in `led_update_user` with **zero EEPROM writes**, and responds to USB Raw HID `0xAC` in `via_command_kb` without altering VIA (`0xAA`/`0xAB`).
    - Confirm there are no opaque precompiled `.bin` or `.exe` files in the repository.
 
 **Gate 1:** Present a concise audit summary to the user (PASS/FAIL for each invariant, noting any unexpected findings) and ask for explicit confirmation to proceed with **Phase 2 & 3** (building & installing the Windows app).

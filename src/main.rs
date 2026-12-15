@@ -11,9 +11,9 @@ use config::{
     settings_path, CachedState, Settings,
 };
 use hid::{
-    handle_raw_input, query_usb_battery, register_consumer_raw_input, send_bt_command_async,
-    HidEvent, Transport, NK_CMD_PING_STATUS, NK_CMD_RGB_BRIGHTNESS, NK_CMD_RGB_MODE_NEXT,
-    NK_CMD_RGB_TOGGLE,
+    current_lock_led_flags, handle_raw_input, query_usb_battery_async, register_consumer_raw_input,
+    send_bt_command_async, HidEvent, Transport, NK_CMD_RGB_BRIGHTNESS, NK_CMD_RGB_MODE_NEXT,
+    NK_CMD_RGB_TOGGLE, WM_APP_USB_READING,
 };
 use icon::create_battery_tray_icon;
 use popup::{
@@ -27,6 +27,7 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
@@ -67,6 +68,37 @@ struct AppState {
     low_notified: bool,
     crit_notified: bool,
     last_charging_known: Option<bool>,
+    last_devchange_ms: u64,
+}
+
+struct TraySyncPayload {
+    owner_hwnd: HWND,
+    popup_hwnd: HWND,
+    hicon: HICON,
+    tooltip: String,
+    snapshot: PopupSnapshot,
+    add: bool,
+}
+
+struct BalloonPayload {
+    owner_hwnd: HWND,
+    title: String,
+    body: String,
+    warning: bool,
+}
+
+struct BusPayload {
+    settings: Settings,
+    percent: u8,
+    voltage_mv: Option<u16>,
+    charging: bool,
+    transport: &'static str,
+}
+
+struct UpdateSideEffects {
+    tray: TraySyncPayload,
+    bus: Option<BusPayload>,
+    balloons: Vec<BalloonPayload>,
 }
 
 thread_local! {
@@ -117,7 +149,9 @@ fn persist_state(st: &AppState) {
     });
 }
 
-fn sync_tray_and_popup(st: &mut AppState, add: bool) {
+/// Prepares the tray icon & popup payload while `STATE` is borrowed; caller MUST drop the
+/// `RefCell` borrow before invoking `commit_tray_sync` to avoid Win32 re-entrancy panics.
+fn prepare_tray_sync(st: &mut AppState, add: bool) -> TraySyncPayload {
     let new_icon = create_battery_tray_icon(st.percent, st.charging);
     if let Some(old) = st.tray_icon.take() {
         unsafe {
@@ -126,24 +160,12 @@ fn sync_tray_and_popup(st: &mut AppState, add: bool) {
     }
     st.tray_icon = new_icon;
 
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: st.owner_hwnd,
-        uID: TRAY_UID,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: WM_APP_TRAY,
-        hIcon: st.tray_icon.unwrap_or_default(),
-        ..Default::default()
-    };
-    fill_wide_buf(&mut nid.szTip, &make_tooltip(st));
-
-    unsafe {
-        let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &nid);
-    }
-
-    update_popup_snapshot(
-        st.popup_hwnd,
-        PopupSnapshot {
+    TraySyncPayload {
+        owner_hwnd: st.owner_hwnd,
+        popup_hwnd: st.popup_hwnd,
+        hicon: st.tray_icon.unwrap_or_default(),
+        tooltip: make_tooltip(st),
+        snapshot: PopupSnapshot {
             percent: st.percent,
             voltage_mv: st.voltage_mv,
             charging: st.charging,
@@ -153,34 +175,71 @@ fn sync_tray_and_popup(st: &mut AppState, add: bool) {
             rgb_brightness: st.rgb_brightness,
             rgb_mode: st.rgb_mode,
         },
-    );
+        add,
+    }
 }
 
-fn emit_bus_if_known(st: &AppState) {
-    if let Some(pct) = st.percent {
+fn commit_tray_sync(payload: TraySyncPayload) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: payload.owner_hwnd,
+        uID: TRAY_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_APP_TRAY,
+        hIcon: payload.hicon,
+        ..Default::default()
+    };
+    fill_wide_buf(&mut nid.szTip, &payload.tooltip);
+
+    unsafe {
+        let _ = Shell_NotifyIconW(if payload.add { NIM_ADD } else { NIM_MODIFY }, &nid);
+    }
+    update_popup_snapshot(payload.popup_hwnd, payload.snapshot);
+}
+
+fn prepare_bus_payload(st: &AppState) -> Option<BusPayload> {
+    st.percent.map(|pct| BusPayload {
+        settings: st.settings.clone(),
+        percent: pct,
+        voltage_mv: st.voltage_mv,
+        charging: st.charging,
+        transport: st.transport.bus_str(),
+    })
+}
+
+fn commit_bus_payload(bus: Option<BusPayload>) {
+    if let Some(b) = bus {
         notify::emit_neon_bus_battery(
-            &st.settings,
-            pct,
-            st.voltage_mv,
-            st.charging,
-            st.transport.bus_str(),
+            &b.settings,
+            b.percent,
+            b.voltage_mv,
+            b.charging,
+            b.transport,
         );
     }
 }
 
-fn send_balloon(st: &AppState, title: &str, body: &str, warning: bool) {
+fn send_balloon(b: &BalloonPayload) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: st.owner_hwnd,
+        hWnd: b.owner_hwnd,
         uID: TRAY_UID,
         uFlags: NIF_INFO,
-        dwInfoFlags: if warning { NIIF_WARNING } else { NIIF_INFO },
+        dwInfoFlags: if b.warning { NIIF_WARNING } else { NIIF_INFO },
         ..Default::default()
     };
-    fill_wide_buf(&mut nid.szInfoTitle, title);
-    fill_wide_buf(&mut nid.szInfo, body);
+    fill_wide_buf(&mut nid.szInfoTitle, &b.title);
+    fill_wide_buf(&mut nid.szInfo, &b.body);
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn commit_side_effects(fx: UpdateSideEffects) {
+    commit_tray_sync(fx.tray);
+    commit_bus_payload(fx.bus);
+    for b in &fx.balloons {
+        send_balloon(b);
     }
 }
 
@@ -190,7 +249,7 @@ fn apply_battery_update(
     voltage_mv: Option<u16>,
     charging: bool,
     transport: Transport,
-) {
+) -> UpdateSideEffects {
     st.percent = Some(percent);
     if voltage_mv.is_some() {
         st.voltage_mv = voltage_mv;
@@ -199,28 +258,25 @@ fn apply_battery_update(
     st.transport = transport;
     st.last_update = now_hhmm();
 
-    sync_tray_and_popup(st, false);
+    let tray = prepare_tray_sync(st, false);
     persist_state(st);
-    emit_bus_if_known(st);
+    let bus = prepare_bus_payload(st);
+    let mut balloons = Vec::new();
 
     if st.settings.notify_charging_change {
         if let Some(prev_ch) = st.last_charging_known {
             if prev_ch != charging {
-                if charging {
-                    send_balloon(
-                        st,
-                        "Neon Keychron",
-                        &format!("K8 Pro charging ({}%)", percent),
-                        false,
-                    );
+                let body = if charging {
+                    format!("K8 Pro charging ({}%)", percent)
                 } else {
-                    send_balloon(
-                        st,
-                        "Neon Keychron",
-                        &format!("K8 Pro unplugged ({}%)", percent),
-                        false,
-                    );
-                }
+                    format!("K8 Pro unplugged ({}%)", percent)
+                };
+                balloons.push(BalloonPayload {
+                    owner_hwnd: st.owner_hwnd,
+                    title: "Neon Keychron".to_string(),
+                    body,
+                    warning: false,
+                });
             }
         }
     }
@@ -230,41 +286,42 @@ fn apply_battery_update(
         if percent <= st.settings.critical_battery_threshold && !st.crit_notified {
             st.crit_notified = true;
             st.low_notified = true;
-            send_balloon(
-                st,
-                "Neon Keychron — Critical Battery",
-                &format!("Keychron K8 Pro is at {}%. Connect USB-C.", percent),
-                true,
-            );
+            balloons.push(BalloonPayload {
+                owner_hwnd: st.owner_hwnd,
+                title: "Neon Keychron — Critical Battery".to_string(),
+                body: format!("Keychron K8 Pro is at {}%. Connect USB-C.", percent),
+                warning: true,
+            });
         } else if percent <= st.settings.low_battery_threshold && !st.low_notified {
             st.low_notified = true;
-            send_balloon(
-                st,
-                "Neon Keychron — Low Battery",
-                &format!("Keychron K8 Pro battery is at {}%.", percent),
-                true,
-            );
+            balloons.push(BalloonPayload {
+                owner_hwnd: st.owner_hwnd,
+                title: "Neon Keychron — Low Battery".to_string(),
+                body: format!("Keychron K8 Pro battery is at {}%.", percent),
+                warning: true,
+            });
         }
     }
     if percent > st.settings.low_battery_threshold + 5 || charging {
         st.low_notified = false;
         st.crit_notified = false;
     }
+
+    UpdateSideEffects {
+        tray,
+        bus,
+        balloons,
+    }
 }
 
-fn try_refresh_all(st: &mut AppState) {
-    if let Some(reading) = query_usb_battery() {
-        apply_battery_update(
-            st,
-            reading.percent,
-            Some(reading.voltage_mv),
-            reading.charging,
-            Transport::Usb,
-        );
-    } else {
-        send_bt_command_async(NK_CMD_PING_STATUS, 0);
-        emit_bus_if_known(st);
-    }
+fn trigger_refresh_async(owner_hwnd: HWND) {
+    let bus = STATE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(prepare_bus_payload))
+    });
+    commit_bus_payload(bus);
+    query_usb_battery_async(owner_hwnd, true, current_lock_led_flags());
 }
 
 fn show_context_menu(hwnd: HWND) {
@@ -311,119 +368,172 @@ unsafe extern "system" fn owner_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     let is_taskbar_created = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|s| s.taskbar_created_msg != 0 && msg == s.taskbar_created_msg)
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.taskbar_created_msg != 0 && msg == s.taskbar_created_msg))
             .unwrap_or(false)
     });
     if is_taskbar_created {
-        STATE.with(|cell| {
-            if let Some(st) = cell.borrow_mut().as_mut() {
-                sync_tray_and_popup(st, true);
-            }
+        let payload = STATE.with(|cell| {
+            cell.try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.as_mut().map(|st| prepare_tray_sync(st, true)))
         });
+        if let Some(p) = payload {
+            commit_tray_sync(p);
+        }
         return LRESULT(0);
     }
 
     match msg {
         WM_INPUT => {
             if let Some(ev) = handle_raw_input(lparam.0) {
-                STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        match ev {
-                            HidEvent::Battery {
-                                percent,
-                                charging,
-                                transport,
-                            } => {
-                                apply_battery_update(st, percent, None, charging, transport);
-                            }
-                            HidEvent::Voltage {
-                                voltage_mv,
-                                transport,
-                            } => {
-                                st.voltage_mv = Some(voltage_mv);
-                                st.transport = transport;
-                                st.last_update = now_hhmm();
-                                sync_tray_and_popup(st, false);
-                                persist_state(st);
-                                emit_bus_if_known(st);
-                            }
-                            HidEvent::RgbState {
-                                enabled,
-                                brightness_pct,
-                                transport,
-                            } => {
-                                st.rgb_enabled = Some(enabled);
-                                st.rgb_brightness = Some(brightness_pct);
-                                st.transport = transport;
-                                sync_tray_and_popup(st, false);
-                                persist_state(st);
-                            }
-                            HidEvent::RgbMode { mode, transport } => {
-                                st.rgb_mode = Some(mode);
-                                st.transport = transport;
-                                sync_tray_and_popup(st, false);
-                                persist_state(st);
-                            }
-                            HidEvent::RgbHue { transport, .. } => {
-                                st.transport = transport;
-                            }
+                let fx = STATE.with(|cell| {
+                    let Ok(mut guard) = cell.try_borrow_mut() else {
+                        return None;
+                    };
+                    let st = guard.as_mut()?;
+                    match ev {
+                        HidEvent::Battery {
+                            percent,
+                            charging,
+                            transport,
+                        } => Some(apply_battery_update(st, percent, None, charging, transport)),
+                        HidEvent::Voltage {
+                            voltage_mv,
+                            transport,
+                        } => {
+                            st.voltage_mv = Some(voltage_mv);
+                            st.transport = transport;
+                            st.last_update = now_hhmm();
+                            let tray = prepare_tray_sync(st, false);
+                            persist_state(st);
+                            let bus = prepare_bus_payload(st);
+                            Some(UpdateSideEffects {
+                                tray,
+                                bus,
+                                balloons: Vec::new(),
+                            })
+                        }
+                        HidEvent::RgbState {
+                            enabled,
+                            brightness_pct,
+                            transport,
+                        } => {
+                            st.rgb_enabled = Some(enabled);
+                            st.rgb_brightness = Some(brightness_pct);
+                            st.transport = transport;
+                            let tray = prepare_tray_sync(st, false);
+                            persist_state(st);
+                            Some(UpdateSideEffects {
+                                tray,
+                                bus: None,
+                                balloons: Vec::new(),
+                            })
+                        }
+                        HidEvent::RgbMode { mode, transport } => {
+                            st.rgb_mode = Some(mode);
+                            st.transport = transport;
+                            let tray = prepare_tray_sync(st, false);
+                            persist_state(st);
+                            Some(UpdateSideEffects {
+                                tray,
+                                bus: None,
+                                balloons: Vec::new(),
+                            })
+                        }
+                        HidEvent::RgbHue { transport, .. } => {
+                            st.transport = transport;
+                            None
                         }
                     }
                 });
+                if let Some(side_fx) = fx {
+                    commit_side_effects(side_fx);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_USB_READING => {
+            let percent = (wparam.0 & 0xFF) as u8;
+            let charging = ((wparam.0 >> 8) & 1) != 0;
+            let voltage_mv = lparam.0 as u16;
+            let fx = STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                let st = guard.as_mut()?;
+                Some(apply_battery_update(
+                    st,
+                    percent,
+                    Some(voltage_mv),
+                    charging,
+                    Transport::Usb,
+                ))
+            });
+            if let Some(side_fx) = fx {
+                commit_side_effects(side_fx);
             }
             LRESULT(0)
         }
         WM_DEVICECHANGE => {
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    if let Some(reading) = query_usb_battery() {
-                        apply_battery_update(
-                            st,
-                            reading.percent,
-                            Some(reading.voltage_mv),
-                            reading.charging,
-                            Transport::Usb,
-                        );
-                    }
+            let should_query = STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(st) = guard.as_mut() else {
+                    return false;
+                };
+                let now = GetTickCount64();
+                if now.saturating_sub(st.last_devchange_ms) < 500 {
+                    return false;
                 }
+                st.last_devchange_ms = now;
+                true
             });
+            if should_query {
+                query_usb_battery_async(hwnd, false, 0);
+            }
             LRESULT(0)
         }
         WM_APP_POPUP_ACTION => {
             let act = wparam.0;
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    match act {
-                        ACTION_RGB_TOGGLE => send_bt_command_async(NK_CMD_RGB_TOGGLE, 0),
-                        ACTION_RGB_DIM => {
-                            let cur = st.rgb_brightness.unwrap_or(100);
-                            let step = ((cur as u16 * 15) / 100).saturating_sub(2) as u8;
-                            send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step);
-                        }
-                        ACTION_RGB_BRIGHT => {
-                            let cur = st.rgb_brightness.unwrap_or(50);
-                            let step = (((cur as u16 * 15) / 100) + 2).min(15) as u8;
-                            send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step);
-                        }
-                        ACTION_RGB_NEXT_MODE => send_bt_command_async(NK_CMD_RGB_MODE_NEXT, 0),
-                        ACTION_PING_SYNC => try_refresh_all(st),
-                        _ => {}
-                    }
-                }
+            let base_flags = current_lock_led_flags();
+            let cur_brightness = STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|st| st.rgb_brightness))
             });
+            match act {
+                ACTION_RGB_TOGGLE => send_bt_command_async(NK_CMD_RGB_TOGGLE, 0, base_flags),
+                ACTION_RGB_DIM => {
+                    let cur = cur_brightness.unwrap_or(100);
+                    let step = ((cur as u16 * 15) / 100).saturating_sub(2) as u8;
+                    send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step, base_flags);
+                }
+                ACTION_RGB_BRIGHT => {
+                    let cur = cur_brightness.unwrap_or(50);
+                    let step = (((cur as u16 * 15) / 100) + 2).min(15) as u8;
+                    send_bt_command_async(NK_CMD_RGB_BRIGHTNESS, step, base_flags);
+                }
+                ACTION_RGB_NEXT_MODE => send_bt_command_async(NK_CMD_RGB_MODE_NEXT, 0, base_flags),
+                ACTION_PING_SYNC => trigger_refresh_async(hwnd),
+                _ => {}
+            }
             LRESULT(0)
         }
         WM_APP_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             match ev {
                 WM_LBUTTONUP => {
-                    STATE.with(|cell| {
-                        if let Some(st) = cell.borrow().as_ref() {
-                            toggle_popup_near_tray(st.popup_hwnd);
-                        }
+                    let popup_hwnd = STATE.with(|cell| {
+                        cell.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|st| st.popup_hwnd))
                     });
+                    if let Some(ph) = popup_hwnd {
+                        toggle_popup_near_tray(ph);
+                    }
                 }
                 WM_RBUTTONUP => {
                     show_context_menu(hwnd);
@@ -436,19 +546,18 @@ unsafe extern "system" fn owner_wndproc(
             let cmd = wparam.0 & 0xFFFF;
             match cmd {
                 IDM_REFRESH => {
-                    STATE.with(|cell| {
-                        if let Some(st) = cell.borrow_mut().as_mut() {
-                            try_refresh_all(st);
-                        }
-                    });
+                    trigger_refresh_async(hwnd);
                 }
                 IDM_RELOAD_SETTINGS => {
-                    STATE.with(|cell| {
-                        if let Some(st) = cell.borrow_mut().as_mut() {
-                            st.settings = load_settings();
-                            emit_bus_if_known(st);
-                        }
+                    let bus = STATE.with(|cell| {
+                        let Ok(mut guard) = cell.try_borrow_mut() else {
+                            return None;
+                        };
+                        let st = guard.as_mut()?;
+                        st.settings = load_settings();
+                        prepare_bus_payload(st)
                     });
+                    commit_bus_payload(bus);
                 }
                 IDM_AUTOSTART => {
                     let cur = is_autostart_enabled();
@@ -478,20 +587,24 @@ unsafe extern "system" fn owner_wndproc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            STATE.with(|cell| {
-                if let Some(mut st) = cell.borrow_mut().take() {
-                    let nid = NOTIFYICONDATAW {
-                        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                        hWnd: st.owner_hwnd,
-                        uID: TRAY_UID,
-                        ..Default::default()
-                    };
-                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-                    if let Some(icon) = st.tray_icon.take() {
-                        let _ = DestroyIcon(icon);
-                    }
-                }
+            let cleanup = STATE.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|mut st| (st.owner_hwnd, st.tray_icon.take()))
             });
+            if let Some((oh, icon)) = cleanup {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: oh,
+                    uID: TRAY_UID,
+                    ..Default::default()
+                };
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                if let Some(h) = icon {
+                    let _ = DestroyIcon(h);
+                }
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -546,7 +659,7 @@ fn main() {
         let settings = load_settings();
         let cached = load_cached_state().unwrap_or_default();
 
-        STATE.with(|cell| {
+        let init_payload = STATE.with(|cell| {
             let mut st = AppState {
                 owner_hwnd,
                 popup_hwnd,
@@ -568,11 +681,14 @@ fn main() {
                 low_notified: false,
                 crit_notified: false,
                 last_charging_known: None,
+                last_devchange_ms: 0,
             };
-            sync_tray_and_popup(&mut st, true);
-            try_refresh_all(&mut st);
+            let payload = prepare_tray_sync(&mut st, true);
             *cell.borrow_mut() = Some(st);
+            payload
         });
+        commit_tray_sync(init_payload);
+        trigger_refresh_async(owner_hwnd);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
